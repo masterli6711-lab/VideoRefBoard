@@ -28,7 +28,9 @@ final class VideoItem: ObservableObject, Identifiable {
 
     // Text state
     @Published var textContent: String = ""
-    @Published var textFontSize: CGFloat = 15.0
+    @Published var isLoadingText: Bool = false
+    @Published var textTruncatedNotice: String?
+    @Published var textFontSize: CGFloat = 14.5
 
     // Common layout state
     @Published var worldRect: CGRect
@@ -118,25 +120,46 @@ final class VideoItem: ObservableObject, Identifiable {
     }
 
     private func loadText(url: URL) {
-        if let data = try? Data(contentsOf: url) {
-            if let utf8 = String(data: data, encoding: .utf8) {
-                self.textContent = utf8
-            } else if let gb18030 = String(
-                data: data,
-                encoding: String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))
-            ) {
-                self.textContent = gb18030
-            } else if let utf16 = String(data: data, encoding: .utf16) {
-                self.textContent = utf16
-            } else {
-                self.textContent = String(decoding: data, as: UTF8.self)
-            }
-        } else {
-            self.textContent = "无法读取文本文件内容"
-        }
+        self.worldRect.size = CGSize(width: 460, height: 360)
+        self.isLoadingText = true
 
-        // Give text cards a comfortable default reading size
-        self.worldRect.size = CGSize(width: 440, height: 340)
+        Task.detached(priority: .userInitiated) {
+            let maxBytes = 2 * 1024 * 1024 // 2 MB cap (~600k+ CJK chars) to keep memory & layout instant
+            var loadedText = "无法读取文本文件内容"
+            var truncatedMsg: String? = nil
+
+            if let handle = try? FileHandle(forReadingFrom: url) {
+                defer { try? handle.close() }
+                let fileSize = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
+                let data: Data
+                if fileSize > maxBytes {
+                    data = (try? handle.read(upToCount: maxBytes)) ?? Data()
+                    let mb = String(format: "%.1f MB", Double(fileSize) / (1024.0 * 1024.0))
+                    truncatedMsg = "文件较大（\(mb)），已极速预览前 2 MB 内容"
+                } else {
+                    data = (try? handle.readToEnd()) ?? Data()
+                }
+
+                if let utf8 = String(data: data, encoding: .utf8) {
+                    loadedText = utf8
+                } else if let gb18030 = String(
+                    data: data,
+                    encoding: String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))
+                ) {
+                    loadedText = gb18030
+                } else if let utf16 = String(data: data, encoding: .utf16) {
+                    loadedText = utf16
+                } else {
+                    loadedText = String(decoding: data, as: UTF8.self)
+                }
+            }
+
+            await MainActor.run {
+                self.textContent = loadedText
+                self.textTruncatedNotice = truncatedMsg
+                self.isLoadingText = false
+            }
+        }
     }
 
     private func loadVideoMetadata(item: AVPlayerItem) {

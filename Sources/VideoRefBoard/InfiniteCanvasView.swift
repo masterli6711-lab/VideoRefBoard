@@ -277,6 +277,13 @@ private struct CanvasEventBridge: NSViewRepresentable {
                         let hasModifierZoom = event.modifierFlags.contains(.command)
                             || event.modifierFlags.contains(.option)
                             || event.modifierFlags.contains(.control)
+
+                        // If cursor is over a text document card and no zoom modifier is pressed,
+                        // let the native NSScrollView scroll the long document smoothly.
+                        if !hasModifierZoom, self.isPointerOverTextScrollView(event: event, window: win) {
+                            return event
+                        }
+
                         if !event.hasPreciseScrollingDeltas || hasModifierZoom {
                             let dy = event.scrollingDeltaY
                             if abs(dy) > 0.001 {
@@ -349,6 +356,19 @@ private struct CanvasEventBridge: NSViewRepresentable {
                 }
                 return event
             }
+        }
+
+        private func isPointerOverTextScrollView(event: NSEvent, window: NSWindow) -> Bool {
+            guard let contentView = window.contentView else { return false }
+            let pt = contentView.convert(event.locationInWindow, from: nil)
+            var hit = contentView.hitTest(pt)
+            while let view = hit {
+                if view is NSTextView || view is NSScrollView {
+                    return true
+                }
+                hit = view.superview
+            }
+            return false
         }
 
         private func canvasPoint(from event: NSEvent) -> CGPoint? {

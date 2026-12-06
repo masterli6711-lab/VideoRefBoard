@@ -2,6 +2,116 @@ import AppKit
 import AVFoundation
 import SwiftUI
 
+/// High-performance virtualized text viewer backed by AppKit NSScrollView + NSTextView.
+/// Uses non-contiguous layout so even multi-megabyte / 100k+ word documents open and scroll at 60fps.
+struct FastTextDocumentView: NSViewRepresentable {
+    let text: String
+    let fontSize: CGFloat
+    let onFocus: () -> Void
+
+    final class Coordinator {
+        var appliedTextVersion: Int = -1
+        var appliedFontSize: CGFloat = -1
+        var appliedTextCount: Int = -1
+        var isLoaded: Bool = false
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scrollView = NSScrollView()
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = false
+        scrollView.autohidesScrollers = true
+        scrollView.drawsBackground = true
+        scrollView.backgroundColor = NSColor(calibratedRed: 0.085, green: 0.092, blue: 0.112, alpha: 1.0)
+        scrollView.scrollerStyle = .overlay
+
+        let textView = NonBlockingTextView()
+        textView.onMouseDownFocus = onFocus
+        textView.isEditable = false
+        textView.isSelectable = true
+        textView.isRichText = false
+        textView.importsGraphics = false
+        textView.drawsBackground = true
+        textView.backgroundColor = NSColor(calibratedRed: 0.085, green: 0.092, blue: 0.112, alpha: 1.0)
+        textView.textColor = NSColor(calibratedRed: 0.94, green: 0.93, blue: 0.90, alpha: 1.0)
+        textView.textContainerInset = NSSize(width: 14, height: 14)
+
+        // Disable all expensive automatic detectors / spellcheckers for huge docs
+        textView.isContinuousSpellCheckingEnabled = false
+        textView.isGrammarCheckingEnabled = false
+        textView.isAutomaticLinkDetectionEnabled = false
+        textView.isAutomaticDataDetectionEnabled = false
+        textView.isAutomaticQuoteSubstitutionEnabled = false
+        textView.isAutomaticDashSubstitutionEnabled = false
+        textView.isAutomaticTextReplacementEnabled = false
+
+        // Critical: non-contiguous virtualized layout for instant large-document performance
+        textView.layoutManager?.allowsNonContiguousLayout = true
+        textView.minSize = NSSize(width: 0, height: 0)
+        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.autoresizingMask = [.width]
+        textView.textContainer?.widthTracksTextView = true
+        textView.textContainer?.containerSize = NSSize(width: 420, height: CGFloat.greatestFiniteMagnitude)
+
+        scrollView.documentView = textView
+        applyIfNeeded(textView: textView, coordinator: context.coordinator)
+        return scrollView
+    }
+
+    func updateNSView(_ scrollView: NSScrollView, context: Context) {
+        guard let textView = scrollView.documentView as? NonBlockingTextView else { return }
+        textView.onMouseDownFocus = onFocus
+        applyIfNeeded(textView: textView, coordinator: context.coordinator)
+    }
+
+    private func applyIfNeeded(textView: NSTextView, coordinator: Coordinator) {
+        let needsTextUpdate = !coordinator.isLoaded || coordinator.appliedTextCount != text.utf16.count
+        let needsFontUpdate = abs(coordinator.appliedFontSize - fontSize) > 0.1
+
+        guard needsTextUpdate || needsFontUpdate else { return }
+
+        let font = NSFont.systemFont(ofSize: fontSize, weight: .regular)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = 4.5
+
+        if needsTextUpdate {
+            textView.textStorage?.beginEditing()
+            textView.string = text
+            let fullRange = NSRange(location: 0, length: (textView.string as NSString).length)
+            textView.textStorage?.addAttributes([
+                .font: font,
+                .foregroundColor: NSColor(calibratedRed: 0.94, green: 0.93, blue: 0.90, alpha: 1.0),
+                .paragraphStyle: paragraph
+            ], range: fullRange)
+            textView.textStorage?.endEditing()
+            coordinator.appliedTextCount = text.utf16.count
+            coordinator.appliedFontSize = fontSize
+            coordinator.isLoaded = true
+        } else if needsFontUpdate {
+            let fullRange = NSRange(location: 0, length: (textView.string as NSString).length)
+            textView.textStorage?.beginEditing()
+            textView.textStorage?.addAttribute(.font, value: font, range: fullRange)
+            textView.textStorage?.endEditing()
+            coordinator.appliedFontSize = fontSize
+        }
+    }
+
+    final class NonBlockingTextView: NSTextView {
+        var onMouseDownFocus: (() -> Void)?
+
+        override func mouseDown(with event: NSEvent) {
+            onMouseDownFocus?()
+            super.mouseDown(with: event)
+        }
+    }
+}
+
 struct AVPlayerSurfaceView: NSViewRepresentable {
     let player: AVPlayer
 
@@ -276,18 +386,39 @@ struct VideoCardView: View {
                 .fill(Color.white.opacity(0.08))
                 .frame(height: 1)
 
-            // Direct readable text body
-            ScrollView(.vertical, showsIndicators: true) {
-                Text(item.textContent)
-                    .font(.system(size: max(9, item.textFontSize * store.zoomScale), weight: .regular))
-                    .foregroundColor(Color(red: 0.94, green: 0.93, blue: 0.90))
-                    .lineSpacing(5 * store.zoomScale)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .textSelection(.enabled)
-                    .padding(14)
+            if let notice = item.textTruncatedNotice {
+                HStack(spacing: 6) {
+                    Image(systemName: "bolt.fill")
+                        .font(.system(size: 11))
+                        .foregroundColor(Color(red: 0.98, green: 0.68, blue: 0.28))
+                    Text(notice)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundColor(.white.opacity(0.75))
+                    Spacer()
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+                .background(Color(red: 0.98, green: 0.68, blue: 0.28).opacity(0.12))
             }
-            .background(Color(red: 0.085, green: 0.092, blue: 0.112))
-            .onTapGesture { selectAndFocus() }
+
+            // Virtualized high-speed text document body (60fps even on huge documents)
+            if item.isLoadingText {
+                VStack(spacing: 10) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("正在极速加载文档…")
+                        .font(.system(size: 12.5))
+                        .foregroundColor(.white.opacity(0.6))
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color(red: 0.085, green: 0.092, blue: 0.112))
+            } else {
+                FastTextDocumentView(
+                    text: item.textContent,
+                    fontSize: item.textFontSize,
+                    onFocus: { selectAndFocus() }
+                )
+            }
         }
     }
 
