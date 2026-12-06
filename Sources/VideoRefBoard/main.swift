@@ -10,7 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         setupMainMenu()
 
         let win = NSWindow(
-            contentRect: NSRect(x: 100, y: 100, width: 1340, height: 820),
+            contentRect: NSRect(x: 100, y: 100, width: 1380, height: 840),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
@@ -19,7 +19,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         win.titlebarAppearsTransparent = true
         win.appearance = NSAppearance(named: .darkAqua)
         win.backgroundColor = NSColor(calibratedRed: 0.105, green: 0.114, blue: 0.136, alpha: 1.0)
-        win.minSize = NSSize(width: 960, height: 500)
+        win.minSize = NSSize(width: 1020, height: 520)
         win.hidesOnDeactivate = false
         win.isReleasedWhenClosed = false
         win.delegate = self
@@ -35,6 +35,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         store.onRequestImportPanel = { [weak self] in
             self?.presentImportPanel()
+        }
+
+        // Automatically restore last session (even if user didn't click Save)
+        store.restoreLastSession()
+        // If user already has saved boards, show the library sidebar cleanly on launch if canvas is empty
+        if store.items.isEmpty && !store.savedBoards.isEmpty {
+            store.showBoardsSidebar = true
         }
 
         win.makeKeyAndOrderFront(nil)
@@ -86,12 +93,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         true
     }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        // Save session BEFORE releasing items
+        store.saveLastSessionNow()
+    }
+
     func application(_ application: NSApplication, open urls: [URL]) {
-        store.addVideos(urls: urls)
+        store.addFiles(urls: urls)
     }
 
     func windowWillClose(_ notification: Notification) {
-        store.clearAll()
+        // Critical: save current session first, then release players without overwriting session
+        store.saveLastSessionNow()
+        store.releaseAllItemsOnly()
     }
 
     private func setupMainMenu() {
@@ -112,9 +126,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let fileMenu = NSMenu(title: "文件")
         fileMenuItem.submenu = fileMenu
 
+        let newItem = NSMenuItem(title: "新建空白画布", action: #selector(handleNewBoard), keyEquivalent: "n")
+        newItem.target = self
+        fileMenu.addItem(newItem)
+
         let openItem = NSMenuItem(title: "导入素材（视频 / 图片 / 文本）…", action: #selector(presentImportPanel), keyEquivalent: "o")
         openItem.target = self
         fileMenu.addItem(openItem)
+
+        fileMenu.addItem(.separator())
+
+        let saveItem = NSMenuItem(title: "保存参考板", action: #selector(handleSaveBoard), keyEquivalent: "s")
+        saveItem.target = self
+        fileMenu.addItem(saveItem)
+
+        let saveAsItem = NSMenuItem(title: "另存为新参考板…", action: #selector(handleSaveAsBoard), keyEquivalent: "S")
+        saveAsItem.keyEquivalentModifierMask = [.command, .shift]
+        saveAsItem.target = self
+        fileMenu.addItem(saveAsItem)
 
         fileMenu.addItem(.separator())
         fileMenu.addItem(withTitle: "关闭窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
@@ -124,6 +153,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         mainMenu.addItem(viewMenuItem)
         let viewMenu = NSMenu(title: "视图与控制")
         viewMenuItem.submenu = viewMenu
+
+        let sidebarItem = NSMenuItem(title: "显示 / 隐藏参考库", action: #selector(handleToggleSidebar), keyEquivalent: "b")
+        sidebarItem.target = self
+        viewMenu.addItem(sidebarItem)
 
         let pinItem = NSMenuItem(title: "切换始终置顶", action: #selector(handleTogglePin), keyEquivalent: "t")
         pinItem.target = self
@@ -151,13 +184,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         zoomResetItem.target = self
         viewMenu.addItem(zoomResetItem)
 
-        let fitItem = NSMenuItem(title: "适应全部视频", action: #selector(handleFitView), keyEquivalent: "f")
+        let fitItem = NSMenuItem(title: "适应全部素材", action: #selector(handleFitView), keyEquivalent: "f")
         fitItem.target = self
         viewMenu.addItem(fitItem)
 
         NSApp.mainMenu = mainMenu
     }
 
+    @objc private func handleNewBoard() { store.createNewBlankBoard() }
+    @objc private func handleSaveBoard() { store.triggerSaveCurrentBoard() }
+    @objc private func handleSaveAsBoard() { store.showSaveSheet = true }
+    @objc private func handleToggleSidebar() {
+        store.refreshSavedBoards()
+        store.showBoardsSidebar.toggle()
+    }
     @objc private func handleTogglePin() { store.isAlwaysOnTop.toggle() }
     @objc private func handleArrangeGrid() { store.arrangeInGrid() }
     @objc private func handleToggleMute() { store.toggleMuteAll() }

@@ -59,6 +59,7 @@ struct InfiniteCanvasView: View {
                             if panStartOffset != nil {
                                 panStartOffset = nil
                                 NSCursor.pop()
+                                store.scheduleAutoSave()
                             }
                         }
                 )
@@ -296,6 +297,7 @@ private struct CanvasEventBridge: NSViewRepresentable {
                                 width: store.panOffset.width + event.scrollingDeltaX,
                                 height: store.panOffset.height + event.scrollingDeltaY
                             )
+                            store.scheduleAutoSave()
                         }
                         return nil
                     }
@@ -323,6 +325,7 @@ private struct CanvasEventBridge: NSViewRepresentable {
                     if self.isMiddlePanning {
                         self.isMiddlePanning = false
                         NSCursor.pop()
+                        store.scheduleAutoSave()
                         return nil
                     }
 

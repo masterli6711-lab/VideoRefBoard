@@ -440,6 +440,7 @@ struct VideoCardView: View {
             }
             .onEnded { _ in
                 dragStartWorldOrigin = nil
+                store.scheduleAutoSave()
             }
     }
 
@@ -620,6 +621,7 @@ struct VideoCardView: View {
                 }
                 .onEnded { _ in
                     resizeStartWorldSize = nil
+                    store.scheduleAutoSave()
                 }
         )
     }

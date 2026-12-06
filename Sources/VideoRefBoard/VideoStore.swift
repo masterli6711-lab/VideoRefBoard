@@ -3,7 +3,7 @@ import AVFoundation
 import CoreMedia
 import SwiftUI
 
-enum BoardItemKind {
+enum BoardItemKind: String {
     case video
     case image
     case text
@@ -38,7 +38,9 @@ final class VideoItem: ObservableObject, Identifiable {
 
     let playbackRates: [Float] = [0.25, 0.5, 1.0, 1.5, 2.0]
     var isSeeking: Bool = false
+    var onStateMutated: (() -> Void)?
 
+    private let preserveInitialSize: Bool
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
 
@@ -51,16 +53,30 @@ final class VideoItem: ObservableObject, Identifiable {
         return r == floor(r) ? "\(Int(r))x" : String(format: "%.2gx", r)
     }
 
-    init(url: URL, kind: BoardItemKind, worldRect: CGRect) {
+    init(
+        url: URL,
+        kind: BoardItemKind,
+        worldRect: CGRect,
+        preserveInitialSize: Bool = false,
+        initialMuted: Bool = true,
+        initialLooping: Bool = true,
+        initialRateIndex: Int = 2,
+        initialTextFontSize: CGFloat = 14.5
+    ) {
         self.url = url
         self.kind = kind
         self.worldRect = worldRect
+        self.preserveInitialSize = preserveInitialSize
+        self.isMuted = initialMuted
+        self.isLooping = initialLooping
+        self.rateIndex = min(max(initialRateIndex, 0), 4)
+        self.textFontSize = min(max(initialTextFontSize, 10), 36)
 
         switch kind {
         case .video:
             let item = AVPlayerItem(url: url)
             let avPlayer = AVPlayer(playerItem: item)
-            avPlayer.isMuted = true
+            avPlayer.isMuted = initialMuted
             avPlayer.actionAtItemEnd = .none
             self.player = avPlayer
 
@@ -103,6 +119,21 @@ final class VideoItem: ObservableObject, Identifiable {
         player.replaceCurrentItem(with: nil)
     }
 
+    func toSnapshot() -> SavedItemSnapshot {
+        SavedItemSnapshot(
+            filePath: url.path,
+            kind: kind.rawValue,
+            x: Double(worldRect.origin.x),
+            y: Double(worldRect.origin.y),
+            width: Double(worldRect.size.width),
+            height: Double(worldRect.size.height),
+            isMuted: isMuted,
+            isLooping: isLooping,
+            rateIndex: rateIndex,
+            textFontSize: Double(textFontSize)
+        )
+    }
+
     // MARK: - Loaders
 
     private func loadImage(url: URL) {
@@ -112,19 +143,23 @@ final class VideoItem: ObservableObject, Identifiable {
             if size.width > 0 && size.height > 0 {
                 let ratio = size.width / size.height
                 self.naturalAspectRatio = ratio
-                let targetH = max(180, min(560, worldRect.width / ratio))
-                let targetW = max(220, targetH * ratio)
-                self.worldRect.size = CGSize(width: targetW, height: targetH)
+                if !preserveInitialSize {
+                    let targetH = max(180, min(560, worldRect.width / ratio))
+                    let targetW = max(220, targetH * ratio)
+                    self.worldRect.size = CGSize(width: targetW, height: targetH)
+                }
             }
         }
     }
 
     private func loadText(url: URL) {
-        self.worldRect.size = CGSize(width: 460, height: 360)
+        if !preserveInitialSize {
+            self.worldRect.size = CGSize(width: 460, height: 360)
+        }
         self.isLoadingText = true
 
         Task.detached(priority: .userInitiated) {
-            let maxBytes = 2 * 1024 * 1024 // 2 MB cap (~600k+ CJK chars) to keep memory & layout instant
+            let maxBytes = 2 * 1024 * 1024
             var loadedText = "无法读取文本文件内容"
             var truncatedMsg: String? = nil
 
@@ -154,9 +189,11 @@ final class VideoItem: ObservableObject, Identifiable {
                 }
             }
 
+            let finalText = loadedText
+            let finalNotice = truncatedMsg
             await MainActor.run {
-                self.textContent = loadedText
-                self.textTruncatedNotice = truncatedMsg
+                self.textContent = finalText
+                self.textTruncatedNotice = finalNotice
                 self.isLoadingText = false
             }
         }
@@ -164,6 +201,7 @@ final class VideoItem: ObservableObject, Identifiable {
 
     private func loadVideoMetadata(item: AVPlayerItem) {
         let asset = item.asset
+        let keepSize = preserveInitialSize
         Task {
             do {
                 let tracks = try await asset.loadTracks(withMediaType: .video)
@@ -177,9 +215,12 @@ final class VideoItem: ObservableObject, Identifiable {
                         let ratio = w / h
                         await MainActor.run {
                             self.naturalAspectRatio = ratio
-                            let targetH = max(160, min(600, self.worldRect.width / ratio))
-                            let targetW = max(240, targetH * ratio)
-                            self.worldRect.size = CGSize(width: targetW, height: targetH)
+                            if !keepSize {
+                                let targetH = max(160, min(600, self.worldRect.width / ratio))
+                                let targetW = max(240, targetH * ratio)
+                                self.worldRect.size = CGSize(width: targetW, height: targetH)
+                                self.onStateMutated?()
+                            }
                         }
                     }
                 }
@@ -261,6 +302,7 @@ final class VideoItem: ObservableObject, Identifiable {
         guard let player = player else { return }
         isMuted = muted
         player.isMuted = muted
+        onStateMutated?()
     }
 
     func toggleMute() {
@@ -271,6 +313,7 @@ final class VideoItem: ObservableObject, Identifiable {
     func toggleLoop() {
         guard kind == .video else { return }
         isLooping.toggle()
+        onStateMutated?()
     }
 
     func cycleRate() {
@@ -279,6 +322,7 @@ final class VideoItem: ObservableObject, Identifiable {
         if isPlaying {
             player.rate = currentRate
         }
+        onStateMutated?()
     }
 
     func stepBackward() {
@@ -303,6 +347,7 @@ final class VideoItem: ObservableObject, Identifiable {
 
     func adjustTextFontSize(delta: CGFloat) {
         textFontSize = min(max(textFontSize + delta, 10), 36)
+        onStateMutated?()
     }
 }
 
@@ -312,15 +357,33 @@ final class BoardStore: ObservableObject {
     @Published var zoomScale: CGFloat = 1.0
     @Published var panOffset: CGSize = .zero
     @Published var isAlwaysOnTop: Bool = false {
-        didSet { onWindowConfigChanged?() }
+        didSet {
+            onWindowConfigChanged?()
+            scheduleAutoSave()
+        }
     }
     @Published var windowOpacity: Double = 1.0 {
-        didSet { onWindowConfigChanged?() }
+        didSet {
+            onWindowConfigChanged?()
+            scheduleAutoSave()
+        }
     }
+
+    // Persistence & Saved Boards Library
+    @Published var savedBoards: [SavedBoardRecord] = []
+    @Published var activeBoardID: UUID?
+    @Published var activeBoardName: String?
+    @Published var showBoardsSidebar: Bool = false
+    @Published var showSaveSheet: Bool = false
+    @Published var toastMessage: String?
 
     var viewportSize: CGSize = CGSize(width: 1280, height: 740)
     var onWindowConfigChanged: (() -> Void)?
     var onRequestImportPanel: (() -> Void)?
+
+    private var autoSaveWorkItem: DispatchWorkItem?
+    private var toastClearWorkItem: DispatchWorkItem?
+    private var isRestoring = false
 
     let minZoom: CGFloat = 0.15
     let maxZoom: CGFloat = 4.0
@@ -336,6 +399,226 @@ final class BoardStore: ObservableObject {
         if textExtensions.contains(ext) { return .text }
         return nil
     }
+
+    init() {
+        refreshSavedBoards()
+    }
+
+    // MARK: - Persistence (Auto-Session & Saved Boards)
+
+    func refreshSavedBoards() {
+        savedBoards = BoardPersistence.shared.listSavedBoards()
+    }
+
+    func restoreLastSession() {
+        refreshSavedBoards()
+        guard let session = BoardPersistence.shared.loadLastSession() else { return }
+
+        isRestoring = true
+        defer { isRestoring = false }
+
+        activeBoardID = session.activeBoardID
+        activeBoardName = session.activeBoardName
+        // If linked saved board was deleted previously, detach cleanly
+        if let id = activeBoardID, !savedBoards.contains(where: { $0.id == id }) {
+            activeBoardID = nil
+            activeBoardName = nil
+        }
+
+        zoomScale = min(max(CGFloat(session.zoomScale), minZoom), maxZoom)
+        panOffset = CGSize(width: session.panOffsetX, height: session.panOffsetY)
+        isAlwaysOnTop = session.isAlwaysOnTop
+        windowOpacity = min(max(session.windowOpacity, 0.35), 1.0)
+        onWindowConfigChanged?()
+
+        let missing = loadItems(from: session.items)
+        if missing > 0 {
+            showToast("已恢复上次画布（有 \(missing) 个原文件已移动或删除）")
+        } else if !items.isEmpty {
+            let label = activeBoardName.map { "「\($0)」" } ?? "上次未保存画布"
+            showToast("已恢复 \(label)（\(items.count) 个参考）")
+        }
+    }
+
+    func scheduleAutoSave() {
+        guard !isRestoring else { return }
+        autoSaveWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.saveLastSessionNow()
+        }
+        autoSaveWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: work)
+    }
+
+    func saveLastSessionNow() {
+        guard !isRestoring else { return }
+        autoSaveWorkItem?.cancel()
+        let snapshot = LastSessionSnapshot(
+            activeBoardID: activeBoardID,
+            activeBoardName: activeBoardName,
+            zoomScale: Double(zoomScale),
+            panOffsetX: Double(panOffset.width),
+            panOffsetY: Double(panOffset.height),
+            isAlwaysOnTop: isAlwaysOnTop,
+            windowOpacity: windowOpacity,
+            items: items.map { $0.toSnapshot() }
+        )
+        BoardPersistence.shared.saveLastSession(snapshot)
+    }
+
+    /// Save current board: updates active saved board directly, or opens naming sheet for a new one.
+    func triggerSaveCurrentBoard() {
+        if let activeID = activeBoardID, let existing = savedBoards.first(where: { $0.id == activeID }) {
+            saveBoard(named: existing.name, overwriteID: existing.id)
+        } else {
+            showSaveSheet = true
+        }
+    }
+
+    func saveBoard(named rawName: String, overwriteID: UUID? = nil) {
+        let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalName = trimmed.isEmpty ? defaultBoardName() : trimmed
+        let id = overwriteID ?? UUID()
+
+        let record = SavedBoardRecord(
+            id: id,
+            name: finalName,
+            updatedAt: Date(),
+            zoomScale: Double(zoomScale),
+            panOffsetX: Double(panOffset.width),
+            panOffsetY: Double(panOffset.height),
+            items: items.map { $0.toSnapshot() }
+        )
+        BoardPersistence.shared.saveBoard(record)
+        activeBoardID = id
+        activeBoardName = finalName
+        refreshSavedBoards()
+        saveLastSessionNow()
+        showToast("已保存参考板「\(finalName)」")
+    }
+
+    func openSavedBoard(_ record: SavedBoardRecord) {
+        // Persist current unsaved workspace before switching
+        saveLastSessionNow()
+
+        isRestoring = true
+        releaseAllItemsOnly()
+
+        activeBoardID = record.id
+        activeBoardName = record.name
+        zoomScale = min(max(CGFloat(record.zoomScale), minZoom), maxZoom)
+        panOffset = CGSize(width: record.panOffsetX, height: record.panOffsetY)
+
+        let missing = loadItems(from: record.items)
+        isRestoring = false
+        saveLastSessionNow()
+
+        if missing > 0 {
+            showToast("已打开「\(record.name)」（\(missing) 个原文件缺失）")
+        } else {
+            showToast("已打开参考板「\(record.name)」")
+        }
+    }
+
+    func renameSavedBoard(id: UUID, newName: String) {
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, var record = savedBoards.first(where: { $0.id == id }) else { return }
+        record.name = trimmed
+        record.updatedAt = Date()
+        BoardPersistence.shared.saveBoard(record)
+        if activeBoardID == id {
+            activeBoardName = trimmed
+            saveLastSessionNow()
+        }
+        refreshSavedBoards()
+        showToast("已重命名为「\(trimmed)」")
+    }
+
+    func deleteSavedBoard(id: UUID) {
+        let name = savedBoards.first(where: { $0.id == id })?.name ?? ""
+        BoardPersistence.shared.deleteBoard(id: id)
+        if activeBoardID == id {
+            activeBoardID = nil
+            activeBoardName = nil
+            saveLastSessionNow()
+        }
+        refreshSavedBoards()
+        if !name.isEmpty {
+            showToast("已删除「\(name)」")
+        }
+    }
+
+    func createNewBlankBoard() {
+        saveLastSessionNow()
+        releaseAllItemsOnly()
+        activeBoardID = nil
+        activeBoardName = nil
+        zoomScale = 1.0
+        panOffset = .zero
+        saveLastSessionNow()
+        showToast("已新建空白参考板")
+    }
+
+    func showToast(_ message: String) {
+        toastClearWorkItem?.cancel()
+        withAnimation(.easeOut(duration: 0.18)) {
+            toastMessage = message
+        }
+        let clear = DispatchWorkItem { [weak self] in
+            withAnimation(.easeIn(duration: 0.25)) {
+                self?.toastMessage = nil
+            }
+        }
+        toastClearWorkItem = clear
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.6, execute: clear)
+    }
+
+    private func defaultBoardName() -> String {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "MM-dd HH:mm"
+        return "参考板 \(fmt.string(from: Date()))"
+    }
+
+    private func loadItems(from snapshots: [SavedItemSnapshot]) -> Int {
+        var missingCount = 0
+        for snap in snapshots {
+            let url = URL(fileURLWithPath: snap.filePath)
+            guard FileManager.default.fileExists(atPath: url.path) else {
+                missingCount += 1
+                continue
+            }
+            let kind = BoardItemKind(rawValue: snap.kind) ?? BoardStore.detectKind(for: url) ?? .video
+            let rect = CGRect(
+                x: snap.x,
+                y: snap.y,
+                width: max(160, snap.width),
+                height: max(100, snap.height)
+            )
+            let item = VideoItem(
+                url: url,
+                kind: kind,
+                worldRect: rect,
+                preserveInitialSize: true,
+                initialMuted: snap.isMuted,
+                initialLooping: snap.isLooping,
+                initialRateIndex: snap.rateIndex,
+                initialTextFontSize: CGFloat(snap.textFontSize)
+            )
+            item.onStateMutated = { [weak self] in
+                self?.scheduleAutoSave()
+            }
+            items.append(item)
+        }
+        return missingCount
+    }
+
+    func releaseAllItemsOnly() {
+        items.forEach { $0.cleanup() }
+        items.removeAll()
+        selectedID = nil
+    }
+
+    // MARK: - Computed Properties
 
     var videoItems: [VideoItem] {
         items.filter { $0.kind == .video }
@@ -356,6 +639,8 @@ final class BoardStore: ObservableObject {
     var zoomPercentText: String {
         "\(Int(round(zoomScale * 100)))%"
     }
+
+    // MARK: - Coordinate Conversion & Viewport
 
     func viewToWorld(_ point: CGPoint) -> CGPoint {
         CGPoint(
@@ -382,6 +667,7 @@ final class BoardStore: ObservableObject {
             width: anchor.x - worldAtAnchor.x * zoomScale,
             height: anchor.y - worldAtAnchor.y * zoomScale
         )
+        scheduleAutoSave()
     }
 
     func zoomIn() {
@@ -399,6 +685,7 @@ final class BoardStore: ObservableObject {
             zoomScale = 1.0
             panOffset = .zero
         }
+        scheduleAutoSave()
     }
 
     func fitAllVideos() {
@@ -424,7 +711,10 @@ final class BoardStore: ObservableObject {
                 height: (viewportSize.height - unionRect.height * targetScale) * 0.5 - unionRect.minY * targetScale
             )
         }
+        scheduleAutoSave()
     }
+
+    // MARK: - Item CRUD
 
     func addFiles(urls: [URL], dropPointInView: CGPoint? = nil) {
         let typedURLs: [(URL, BoardItemKind)] = urls.compactMap { url in
@@ -453,16 +743,20 @@ final class BoardStore: ObservableObject {
                 height: defaultH
             )
             let item = VideoItem(url: url, kind: kind, worldRect: rect)
+            item.onStateMutated = { [weak self] in
+                self?.scheduleAutoSave()
+            }
             items.append(item)
             selectedID = item.id
         }
 
         if wasEmpty && typedURLs.count > 1 {
             arrangeInGrid()
+        } else {
+            scheduleAutoSave()
         }
     }
 
-    // Backwards-compatible alias
     func addVideos(urls: [URL], dropPointInView: CGPoint? = nil) {
         addFiles(urls: urls, dropPointInView: dropPointInView)
     }
@@ -473,6 +767,7 @@ final class BoardStore: ObservableObject {
         if selectedID == item.id {
             selectedID = nil
         }
+        scheduleAutoSave()
     }
 
     func removeSelected() {
@@ -481,16 +776,16 @@ final class BoardStore: ObservableObject {
     }
 
     func clearAll() {
-        items.forEach { $0.cleanup() }
-        items.removeAll()
-        selectedID = nil
+        releaseAllItemsOnly()
         resetViewport()
+        scheduleAutoSave()
     }
 
     func bringToFront(_ item: VideoItem) {
         guard let idx = items.firstIndex(where: { $0.id == item.id }), idx != items.count - 1 else { return }
         items.remove(at: idx)
         items.append(item)
+        scheduleAutoSave()
     }
 
     func togglePlayPauseAll() {
@@ -563,5 +858,6 @@ final class BoardStore: ObservableObject {
                 }
             }
         }
+        scheduleAutoSave()
     }
 }
