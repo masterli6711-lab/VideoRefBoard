@@ -55,19 +55,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     @objc func presentImportPanel() {
         let panel = NSOpenPanel()
-        panel.title = "选择要导入的视频文件（可多选）"
+        panel.title = "选择要导入的视频、图片或文本文件（可多选）"
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
         panel.canChooseFiles = true
-        panel.allowedContentTypes = [.movie, .mpeg4Movie, .quickTimeMovie, .video]
+        panel.allowedContentTypes = [
+            .movie, .mpeg4Movie, .quickTimeMovie, .video,
+            .image, .png, .jpeg, .webP, .heic, .gif,
+            .plainText, .utf8PlainText, .text, .sourceCode, .json
+        ]
 
         if let win = window {
             panel.beginSheetModal(for: win) { [weak self] response in
                 guard response == .OK else { return }
-                self?.store.addVideos(urls: panel.urls)
+                self?.store.addFiles(urls: panel.urls)
             }
         } else if panel.runModal() == .OK {
-            store.addVideos(urls: panel.urls)
+            store.addFiles(urls: panel.urls)
         }
     }
 
@@ -108,7 +112,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let fileMenu = NSMenu(title: "文件")
         fileMenuItem.submenu = fileMenu
 
-        let openItem = NSMenuItem(title: "导入视频…", action: #selector(presentImportPanel), keyEquivalent: "o")
+        let openItem = NSMenuItem(title: "导入素材（视频 / 图片 / 文本）…", action: #selector(presentImportPanel), keyEquivalent: "o")
         openItem.target = self
         fileMenu.addItem(openItem)
 

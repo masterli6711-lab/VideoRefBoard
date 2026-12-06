@@ -3,19 +3,36 @@ import AVFoundation
 import CoreMedia
 import SwiftUI
 
+enum BoardItemKind {
+    case video
+    case image
+    case text
+}
+
 final class VideoItem: ObservableObject, Identifiable {
     let id = UUID()
     let url: URL
-    let player: AVPlayer
+    let kind: BoardItemKind
 
-    @Published var worldRect: CGRect
-    @Published var naturalAspectRatio: CGFloat = 16.0 / 9.0
+    // Video state
+    let player: AVPlayer?
     @Published var isPlaying: Bool = true
     @Published var isMuted: Bool = true
     @Published var isLooping: Bool = true
     @Published var rateIndex: Int = 2 // 1.0x
     @Published var currentTime: Double = 0
     @Published var duration: Double = 0
+
+    // Image state
+    @Published var image: NSImage?
+
+    // Text state
+    @Published var textContent: String = ""
+    @Published var textFontSize: CGFloat = 15.0
+
+    // Common layout state
+    @Published var worldRect: CGRect
+    @Published var naturalAspectRatio: CGFloat = 16.0 / 9.0
 
     let playbackRates: [Float] = [0.25, 0.5, 1.0, 1.5, 2.0]
     var isSeeking: Bool = false
@@ -32,19 +49,38 @@ final class VideoItem: ObservableObject, Identifiable {
         return r == floor(r) ? "\(Int(r))x" : String(format: "%.2gx", r)
     }
 
-    init(url: URL, worldRect: CGRect) {
+    init(url: URL, kind: BoardItemKind, worldRect: CGRect) {
         self.url = url
+        self.kind = kind
         self.worldRect = worldRect
-        let item = AVPlayerItem(url: url)
-        self.player = AVPlayer(playerItem: item)
-        self.player.isMuted = true
-        self.player.actionAtItemEnd = .none
 
-        loadMetadata(item: item)
-        attachObservers(item: item)
+        switch kind {
+        case .video:
+            let item = AVPlayerItem(url: url)
+            let avPlayer = AVPlayer(playerItem: item)
+            avPlayer.isMuted = true
+            avPlayer.actionAtItemEnd = .none
+            self.player = avPlayer
 
-        self.player.play()
-        self.player.rate = currentRate
+            loadVideoMetadata(item: item)
+            attachVideoObservers(item: item)
+
+            avPlayer.play()
+            avPlayer.rate = currentRate
+
+        case .image:
+            self.player = nil
+            self.isPlaying = false
+            self.isMuted = true
+            loadImage(url: url)
+
+        case .text:
+            self.player = nil
+            self.isPlaying = false
+            self.isMuted = true
+            self.naturalAspectRatio = 4.0 / 3.0
+            loadText(url: url)
+        }
     }
 
     deinit {
@@ -52,6 +88,7 @@ final class VideoItem: ObservableObject, Identifiable {
     }
 
     func cleanup() {
+        guard let player = player else { return }
         player.pause()
         if let token = timeObserver {
             player.removeTimeObserver(token)
@@ -64,7 +101,45 @@ final class VideoItem: ObservableObject, Identifiable {
         player.replaceCurrentItem(with: nil)
     }
 
-    private func loadMetadata(item: AVPlayerItem) {
+    // MARK: - Loaders
+
+    private func loadImage(url: URL) {
+        if let nsImg = NSImage(contentsOf: url) {
+            self.image = nsImg
+            let size = nsImg.size
+            if size.width > 0 && size.height > 0 {
+                let ratio = size.width / size.height
+                self.naturalAspectRatio = ratio
+                let targetH = max(180, min(560, worldRect.width / ratio))
+                let targetW = max(220, targetH * ratio)
+                self.worldRect.size = CGSize(width: targetW, height: targetH)
+            }
+        }
+    }
+
+    private func loadText(url: URL) {
+        if let data = try? Data(contentsOf: url) {
+            if let utf8 = String(data: data, encoding: .utf8) {
+                self.textContent = utf8
+            } else if let gb18030 = String(
+                data: data,
+                encoding: String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))
+            ) {
+                self.textContent = gb18030
+            } else if let utf16 = String(data: data, encoding: .utf16) {
+                self.textContent = utf16
+            } else {
+                self.textContent = String(decoding: data, as: UTF8.self)
+            }
+        } else {
+            self.textContent = "无法读取文本文件内容"
+        }
+
+        // Give text cards a comfortable default reading size
+        self.worldRect.size = CGSize(width: 440, height: 340)
+    }
+
+    private func loadVideoMetadata(item: AVPlayerItem) {
         let asset = item.asset
         Task {
             do {
@@ -98,10 +173,11 @@ final class VideoItem: ObservableObject, Identifiable {
         }
     }
 
-    private func attachObservers(item: AVPlayerItem) {
+    private func attachVideoObservers(item: AVPlayerItem) {
+        guard let player = player else { return }
         let interval = CMTime(seconds: 0.1, preferredTimescale: 600)
         timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
-            guard let self = self, !self.isSeeking else { return }
+            guard let self = self, let player = self.player, !self.isSeeking else { return }
             let secs = CMTimeGetSeconds(time)
             if secs.isFinite {
                 self.currentTime = secs
@@ -112,7 +188,7 @@ final class VideoItem: ObservableObject, Identifiable {
                     self.duration = dur
                 }
             }
-            let playingNow = self.player.timeControlStatus == .playing || self.player.rate > 0
+            let playingNow = player.timeControlStatus == .playing || player.rate > 0
             if self.isPlaying != playingNow {
                 self.isPlaying = playingNow
             }
@@ -123,50 +199,59 @@ final class VideoItem: ObservableObject, Identifiable {
             object: item,
             queue: .main
         ) { [weak self] _ in
-            guard let self = self else { return }
+            guard let self = self, let player = self.player else { return }
             if self.isLooping {
-                self.player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
-                    guard let self = self else { return }
-                    self.player.play()
-                    self.player.rate = self.currentRate
+                player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+                    guard let self = self, let player = self.player else { return }
+                    player.play()
+                    player.rate = self.currentRate
                     self.isPlaying = true
                 }
             } else {
-                self.player.pause()
+                player.pause()
                 self.isPlaying = false
             }
         }
     }
 
+    // MARK: - Controls
+
     func play() {
+        guard let player = player else { return }
         player.play()
         player.rate = currentRate
         isPlaying = true
     }
 
     func pause() {
+        guard let player = player else { return }
         player.pause()
         isPlaying = false
     }
 
     func togglePlayPause() {
+        guard kind == .video else { return }
         if isPlaying { pause() } else { play() }
     }
 
     func setMuted(_ muted: Bool) {
+        guard let player = player else { return }
         isMuted = muted
         player.isMuted = muted
     }
 
     func toggleMute() {
+        guard kind == .video else { return }
         setMuted(!isMuted)
     }
 
     func toggleLoop() {
+        guard kind == .video else { return }
         isLooping.toggle()
     }
 
     func cycleRate() {
+        guard let player = player else { return }
         rateIndex = (rateIndex + 1) % playbackRates.count
         if isPlaying {
             player.rate = currentRate
@@ -174,20 +259,27 @@ final class VideoItem: ObservableObject, Identifiable {
     }
 
     func stepBackward() {
+        guard let player = player else { return }
         pause()
         player.currentItem?.step(byCount: -1)
     }
 
     func stepForward() {
+        guard let player = player else { return }
         pause()
         player.currentItem?.step(byCount: 1)
     }
 
     func seek(to seconds: Double) {
+        guard let player = player else { return }
         let clamped = max(0, min(seconds, max(duration, 0.01)))
         currentTime = clamped
         let t = CMTime(seconds: clamped, preferredTimescale: 600)
         player.seek(to: t, toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    func adjustTextFontSize(delta: CGFloat) {
+        textFontSize = min(max(textFontSize + delta, 10), 36)
     }
 }
 
@@ -210,14 +302,32 @@ final class BoardStore: ObservableObject {
     let minZoom: CGFloat = 0.15
     let maxZoom: CGFloat = 4.0
 
-    static let supportedExtensions: Set<String> = ["mp4", "mov", "m4v", "qt", "mpg", "mpeg", "ts", "mts", "m2ts"]
+    static let videoExtensions: Set<String> = ["mp4", "mov", "m4v", "qt", "mpg", "mpeg", "ts", "mts", "m2ts"]
+    static let imageExtensions: Set<String> = ["png", "jpg", "jpeg", "webp", "heic", "heif", "gif", "tiff", "tif", "bmp"]
+    static let textExtensions: Set<String> = ["txt", "md", "markdown", "srt", "vtt", "ass", "json", "csv", "log", "yaml", "yml", "xml", "py", "js", "swift", "html", "css", "rtf"]
+
+    static func detectKind(for url: URL) -> BoardItemKind? {
+        let ext = url.pathExtension.lowercased()
+        if videoExtensions.contains(ext) { return .video }
+        if imageExtensions.contains(ext) { return .image }
+        if textExtensions.contains(ext) { return .text }
+        return nil
+    }
+
+    var videoItems: [VideoItem] {
+        items.filter { $0.kind == .video }
+    }
+
+    var hasVideos: Bool {
+        !videoItems.isEmpty
+    }
 
     var isAnyPlaying: Bool {
-        items.contains { $0.isPlaying }
+        videoItems.contains { $0.isPlaying }
     }
 
     var areAllMuted: Bool {
-        items.allSatisfy { $0.isMuted }
+        videoItems.allSatisfy { $0.isMuted }
     }
 
     var zoomPercentText: String {
@@ -293,15 +403,19 @@ final class BoardStore: ObservableObject {
         }
     }
 
-    func addVideos(urls: [URL], dropPointInView: CGPoint? = nil) {
-        let validURLs = urls.filter { BoardStore.supportedExtensions.contains($0.pathExtension.lowercased()) }
-        guard !validURLs.isEmpty else { return }
+    func addFiles(urls: [URL], dropPointInView: CGPoint? = nil) {
+        let typedURLs: [(URL, BoardItemKind)] = urls.compactMap { url in
+            guard let kind = BoardStore.detectKind(for: url) else { return nil }
+            return (url, kind)
+        }
+        guard !typedURLs.isEmpty else { return }
 
         let wasEmpty = items.isEmpty
         let defaultW: CGFloat = 480
         let defaultH: CGFloat = 270
 
-        for (idx, url) in validURLs.enumerated() {
+        for (idx, pair) in typedURLs.enumerated() {
+            let (url, kind) = pair
             let worldCenter: CGPoint
             if let pt = dropPointInView {
                 worldCenter = viewToWorld(pt)
@@ -315,14 +429,19 @@ final class BoardStore: ObservableObject {
                 width: defaultW,
                 height: defaultH
             )
-            let item = VideoItem(url: url, worldRect: rect)
+            let item = VideoItem(url: url, kind: kind, worldRect: rect)
             items.append(item)
             selectedID = item.id
         }
 
-        if wasEmpty && validURLs.count > 1 {
+        if wasEmpty && typedURLs.count > 1 {
             arrangeInGrid()
         }
+    }
+
+    // Backwards-compatible alias
+    func addVideos(urls: [URL], dropPointInView: CGPoint? = nil) {
+        addFiles(urls: urls, dropPointInView: dropPointInView)
     }
 
     func removeItem(_ item: VideoItem) {
@@ -352,35 +471,35 @@ final class BoardStore: ObservableObject {
     }
 
     func togglePlayPauseAll() {
-        guard !items.isEmpty else { return }
+        guard hasVideos else { return }
         if isAnyPlaying {
-            items.forEach { $0.pause() }
+            videoItems.forEach { $0.pause() }
         } else {
-            items.forEach { $0.play() }
+            videoItems.forEach { $0.play() }
         }
         objectWillChange.send()
     }
 
     func toggleMuteAll() {
-        guard !items.isEmpty else { return }
+        guard hasVideos else { return }
         let shouldMute = !areAllMuted
-        items.forEach { $0.setMuted(shouldMute) }
+        videoItems.forEach { $0.setMuted(shouldMute) }
         objectWillChange.send()
     }
 
     func stepBackwardSelectedOrAll() {
-        if let id = selectedID, let item = items.first(where: { $0.id == id }) {
+        if let id = selectedID, let item = items.first(where: { $0.id == id }), item.kind == .video {
             item.stepBackward()
         } else {
-            items.forEach { $0.stepBackward() }
+            videoItems.forEach { $0.stepBackward() }
         }
     }
 
     func stepForwardSelectedOrAll() {
-        if let id = selectedID, let item = items.first(where: { $0.id == id }) {
+        if let id = selectedID, let item = items.first(where: { $0.id == id }), item.kind == .video {
             item.stepForward()
         } else {
-            items.forEach { $0.stepForward() }
+            videoItems.forEach { $0.stepForward() }
         }
     }
 
@@ -402,18 +521,23 @@ final class BoardStore: ObservableObject {
             for (index, item) in items.enumerated() {
                 let row = index / cols
                 let col = index % cols
-                let ratio = item.naturalAspectRatio
-                var w = cellW
-                var h = w / ratio
-                if h > cellH {
-                    h = cellH
-                    w = h * ratio
-                }
                 let cellX = pad + CGFloat(col) * (cellW + pad)
                 let cellY = pad + CGFloat(row) * (cellH + pad)
-                let x = cellX + (cellW - w) * 0.5
-                let y = cellY + (cellH - h) * 0.5
-                item.worldRect = CGRect(x: x, y: y, width: max(220, w), height: max(135, h))
+
+                if item.kind == .text {
+                    item.worldRect = CGRect(x: cellX, y: cellY, width: max(240, cellW), height: max(180, cellH))
+                } else {
+                    let ratio = item.naturalAspectRatio
+                    var w = cellW
+                    var h = w / ratio
+                    if h > cellH {
+                        h = cellH
+                        w = h * ratio
+                    }
+                    let x = cellX + (cellW - w) * 0.5
+                    let y = cellY + (cellH - h) * 0.5
+                    item.worldRect = CGRect(x: x, y: y, width: max(220, w), height: max(135, h))
+                }
             }
         }
     }

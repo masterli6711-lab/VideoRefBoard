@@ -37,34 +37,34 @@ struct ContentView: View {
 
             // Primary import button
             ToolbarPillButton(
-                title: "导入视频",
+                title: "导入素材",
                 systemName: "plus.rectangle.on.folder",
                 variant: .primary,
                 disabled: false
             ) {
                 store.onRequestImportPanel?()
             }
-            .help("导入多个视频文件 (⌘O)")
+            .help("导入视频、图片或文本文件 (⌘O)")
 
             ToolbarPillButton(
                 title: store.isAnyPlaying ? "全部暂停" : "全部播放",
                 systemName: store.isAnyPlaying ? "pause.fill" : "play.fill",
                 variant: .secondary,
-                disabled: store.items.isEmpty
+                disabled: !store.hasVideos
             ) {
                 store.togglePlayPauseAll()
             }
-            .help("全部播放 / 暂停 (Space)")
+            .help("全部视频播放 / 暂停 (Space)")
 
             ToolbarPillButton(
                 title: store.areAllMuted ? "取消静音" : "全静音",
                 systemName: store.areAllMuted ? "speaker.wave.2.fill" : "speaker.slash.fill",
                 variant: .secondary,
-                disabled: store.items.isEmpty
+                disabled: !store.hasVideos
             ) {
                 store.toggleMuteAll()
             }
-            .help("全部静音 / 取消静音 (⌘M)")
+            .help("全部视频静音 / 取消静音 (⌘M)")
 
             ToolbarPillButton(
                 title: "网格排布",

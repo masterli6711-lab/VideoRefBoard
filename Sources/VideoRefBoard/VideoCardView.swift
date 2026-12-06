@@ -50,6 +50,7 @@ struct VideoCardView: View {
     @State private var isHovered = false
     @State private var dragStartWorldOrigin: CGPoint?
     @State private var resizeStartWorldSize: CGSize?
+    @State private var copiedFeedback = false
 
     private var isSelected: Bool {
         store.selectedID == item.id
@@ -62,47 +63,14 @@ struct VideoCardView: View {
     var body: some View {
         let rect = viewRect
         ZStack {
-            // Native hardware-accelerated video surface
-            AVPlayerSurfaceView(player: item.player)
-                .allowsHitTesting(false)
-
-            // Invisible hit layer for drag-move & double-click play/pause
-            Color.clear
-                .contentShape(Rectangle())
-                .onTapGesture(count: 2) {
-                    selectAndFocus()
-                    item.togglePlayPause()
-                }
-                .onTapGesture(count: 1) {
-                    selectAndFocus()
-                }
-                .gesture(
-                    DragGesture(minimumDistance: 3, coordinateSpace: .named("canvasSpace"))
-                        .onChanged { value in
-                            if dragStartWorldOrigin == nil {
-                                selectAndFocus()
-                                dragStartWorldOrigin = item.worldRect.origin
-                            }
-                            guard let start = dragStartWorldOrigin else { return }
-                            let scale = max(0.05, store.zoomScale)
-                            item.worldRect.origin = CGPoint(
-                                x: start.x + value.translation.width / scale,
-                                y: start.y + value.translation.height / scale
-                            )
-                        }
-                        .onEnded { _ in
-                            dragStartWorldOrigin = nil
-                        }
-                )
-
-            // Hover cinematic gradient overlays
-            VStack(spacing: 0) {
-                topOverlayBar
-                Spacer(minLength: 0)
-                bottomOverlayBar
+            switch item.kind {
+            case .video:
+                videoContent
+            case .image:
+                imageContent
+            case .text:
+                textContent
             }
-            .opacity(isHovered ? 1.0 : 0.0)
-            .animation(.easeOut(duration: 0.15), value: isHovered)
 
             // Bottom-right large resize handle
             VStack {
@@ -113,8 +81,8 @@ struct VideoCardView: View {
                 }
             }
         }
-        .frame(width: max(80, rect.width), height: max(50, rect.height))
-        .background(Color.black)
+        .frame(width: max(90, rect.width), height: max(60, rect.height))
+        .background(item.kind == .text ? Color(red: 0.085, green: 0.092, blue: 0.112) : Color.black)
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -130,12 +98,226 @@ struct VideoCardView: View {
         }
     }
 
+    // MARK: - Video Card
+
+    private var videoContent: some View {
+        ZStack {
+            if let player = item.player {
+                AVPlayerSurfaceView(player: player)
+                    .allowsHitTesting(false)
+            }
+
+            // Invisible hit layer for drag-move & double-click play/pause
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture(count: 2) {
+                    selectAndFocus()
+                    item.togglePlayPause()
+                }
+                .onTapGesture(count: 1) {
+                    selectAndFocus()
+                }
+                .gesture(cardDragGesture)
+
+            // Hover cinematic gradient overlays
+            VStack(spacing: 0) {
+                videoTopOverlayBar
+                Spacer(minLength: 0)
+                videoBottomOverlayBar
+            }
+            .opacity(isHovered ? 1.0 : 0.0)
+            .animation(.easeOut(duration: 0.15), value: isHovered)
+        }
+    }
+
+    // MARK: - Image Card
+
+    private var imageContent: some View {
+        ZStack {
+            if let nsImage = item.image {
+                Image(nsImage: nsImage)
+                    .resizable()
+                    .interpolation(.high)
+                    .aspectRatio(contentMode: .fit)
+                    .allowsHitTesting(false)
+            } else {
+                VStack(spacing: 8) {
+                    Image(systemName: "photo")
+                        .font(.system(size: 28))
+                        .foregroundColor(.white.opacity(0.4))
+                    Text("无法加载图片")
+                        .font(.system(size: 13))
+                        .foregroundColor(.white.opacity(0.5))
+                }
+            }
+
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    selectAndFocus()
+                }
+                .gesture(cardDragGesture)
+
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    Image(systemName: "photo.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(Color(red: 0.40, green: 0.78, blue: 1.0))
+
+                    Text(item.url.lastPathComponent)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(.white)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+
+                    Spacer(minLength: 6)
+
+                    if let sz = item.image?.size, sz.width > 0, sz.height > 0 {
+                        Text("\(Int(sz.width))×\(Int(sz.height))")
+                            .font(.system(size: 11, weight: .medium).monospacedDigit())
+                            .foregroundColor(.white.opacity(0.75))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(Color.white.opacity(0.12))
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    }
+
+                    TileIconButton(
+                        systemName: "xmark",
+                        tint: Color(red: 1.0, green: 0.42, blue: 0.44),
+                        hoverBg: Color.red.opacity(0.28),
+                        helpText: "移除图片"
+                    ) {
+                        store.removeItem(item)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background(
+                    LinearGradient(
+                        colors: [Color.black.opacity(0.84), Color.black.opacity(0.35), Color.clear],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                Spacer(minLength: 0)
+            }
+            .opacity(isHovered ? 1.0 : 0.0)
+            .animation(.easeOut(duration: 0.15), value: isHovered)
+        }
+    }
+
+    // MARK: - Text Card (Direct Display)
+
+    private var textContent: some View {
+        VStack(spacing: 0) {
+            // Draggable document header bar
+            HStack(spacing: 8) {
+                Image(systemName: "doc.text.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(Color(red: 0.98, green: 0.68, blue: 0.28))
+
+                Text(item.url.lastPathComponent)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.95))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+
+                Spacer(minLength: 6)
+
+                // Font size - / +
+                TileIconButton(
+                    systemName: "textformat.size.smaller",
+                    tint: .white.opacity(0.82),
+                    helpText: "缩小字号"
+                ) {
+                    item.adjustTextFontSize(delta: -2)
+                }
+
+                TileIconButton(
+                    systemName: "textformat.size.larger",
+                    tint: .white.opacity(0.82),
+                    helpText: "放大字号"
+                ) {
+                    item.adjustTextFontSize(delta: 2)
+                }
+
+                // Copy all text
+                TileIconButton(
+                    systemName: copiedFeedback ? "checkmark" : "doc.on.doc",
+                    tint: copiedFeedback ? Color(red: 0.24, green: 0.88, blue: 0.54) : .white.opacity(0.82),
+                    helpText: "复制全部文本"
+                ) {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(item.textContent, forType: .string)
+                    copiedFeedback = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                        copiedFeedback = false
+                    }
+                }
+
+                TileIconButton(
+                    systemName: "xmark",
+                    tint: Color(red: 1.0, green: 0.42, blue: 0.44),
+                    hoverBg: Color.red.opacity(0.28),
+                    helpText: "移除文本"
+                ) {
+                    store.removeItem(item)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(Color(red: 0.125, green: 0.135, blue: 0.162))
+            .contentShape(Rectangle())
+            .onTapGesture { selectAndFocus() }
+            .gesture(cardDragGesture)
+
+            Rectangle()
+                .fill(Color.white.opacity(0.08))
+                .frame(height: 1)
+
+            // Direct readable text body
+            ScrollView(.vertical, showsIndicators: true) {
+                Text(item.textContent)
+                    .font(.system(size: max(9, item.textFontSize * store.zoomScale), weight: .regular))
+                    .foregroundColor(Color(red: 0.94, green: 0.93, blue: 0.90))
+                    .lineSpacing(5 * store.zoomScale)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+                    .padding(14)
+            }
+            .background(Color(red: 0.085, green: 0.092, blue: 0.112))
+            .onTapGesture { selectAndFocus() }
+        }
+    }
+
+    // MARK: - Shared Gestures & Overlays
+
+    private var cardDragGesture: some Gesture {
+        DragGesture(minimumDistance: 3, coordinateSpace: .named("canvasSpace"))
+            .onChanged { value in
+                if dragStartWorldOrigin == nil {
+                    selectAndFocus()
+                    dragStartWorldOrigin = item.worldRect.origin
+                }
+                guard let start = dragStartWorldOrigin else { return }
+                let scale = max(0.05, store.zoomScale)
+                item.worldRect.origin = CGPoint(
+                    x: start.x + value.translation.width / scale,
+                    y: start.y + value.translation.height / scale
+                )
+            }
+            .onEnded { _ in
+                dragStartWorldOrigin = nil
+            }
+    }
+
     private func selectAndFocus() {
         store.selectedID = item.id
         store.bringToFront(item)
     }
 
-    private var topOverlayBar: some View {
+    private var videoTopOverlayBar: some View {
         HStack(spacing: 8) {
             Text(item.url.lastPathComponent)
                 .font(.system(size: 13, weight: .semibold))
@@ -145,7 +327,6 @@ struct VideoCardView: View {
 
             Spacer(minLength: 6)
 
-            // Mute button
             TileIconButton(
                 systemName: item.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
                 tint: item.isMuted ? Color.white.opacity(0.75) : Color(red: 0.24, green: 0.88, blue: 0.54),
@@ -154,7 +335,6 @@ struct VideoCardView: View {
                 item.toggleMute()
             }
 
-            // Playback speed pill
             Button {
                 item.cycleRate()
             } label: {
@@ -172,7 +352,6 @@ struct VideoCardView: View {
             .buttonStyle(.plain)
             .help("切换播放倍速 (0.25x ~ 2x)")
 
-            // Loop button
             TileIconButton(
                 systemName: "repeat",
                 tint: item.isLooping ? Color(red: 0.30, green: 0.62, blue: 1.0) : Color.white.opacity(0.65),
@@ -181,7 +360,6 @@ struct VideoCardView: View {
                 item.toggleLoop()
             }
 
-            // Close button
             TileIconButton(
                 systemName: "xmark",
                 tint: Color(red: 1.0, green: 0.42, blue: 0.44),
@@ -202,7 +380,7 @@ struct VideoCardView: View {
         )
     }
 
-    private var bottomOverlayBar: some View {
+    private var videoBottomOverlayBar: some View {
         HStack(spacing: 8) {
             TileIconButton(
                 systemName: item.isPlaying ? "pause.fill" : "play.fill",
@@ -292,7 +470,9 @@ struct VideoCardView: View {
                     let scale = max(0.05, store.zoomScale)
                     let dx = value.translation.width / scale
                     let dy = value.translation.height / scale
-                    let freeAspect = NSEvent.modifierFlags.contains(.shift)
+
+                    // Text cards always resize freely; video/image preserve aspect ratio unless Shift is held
+                    let freeAspect = (item.kind == .text) || NSEvent.modifierFlags.contains(.shift)
 
                     let proposedW = max(180, startSize.width + dx)
                     let proposedH = max(110, startSize.height + dy)

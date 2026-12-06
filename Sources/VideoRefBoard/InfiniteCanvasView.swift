@@ -131,11 +131,11 @@ struct InfiniteCanvasView: View {
             .frame(width: 72, height: 72)
 
             VStack(spacing: 8) {
-                Text("拖入多个视频，开始同屏比对参考")
+                Text("拖入视频、图片或文本文件，开始同屏参考")
                     .font(.system(size: 22, weight: .semibold))
                     .foregroundColor(.white.opacity(0.95))
 
-                Text("支持 MP4 · MOV · M4V · ProRes  ·  像 ComfyUI 一样滚轮/双指缩放画布")
+                Text("支持 MP4 / MOV · PNG / JPG / WEBP · TXT / MD / SRT  ·  滚轮或双指缩放画布")
                     .font(.system(size: 13.5, weight: .regular))
                     .foregroundColor(.white.opacity(0.62))
             }
@@ -146,7 +146,7 @@ struct InfiniteCanvasView: View {
                 HStack(spacing: 8) {
                     Image(systemName: "plus.rectangle.on.folder")
                         .font(.system(size: 15, weight: .semibold))
-                    Text("选择视频文件")
+                    Text("选择素材文件")
                         .font(.system(size: 15, weight: .semibold))
                 }
                 .foregroundColor(.white)

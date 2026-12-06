@@ -62,6 +62,8 @@ cat > "${APP_BUNDLE}/Contents/Info.plist" << 'EOF'
                 <string>public.movie</string>
                 <string>public.mpeg-4</string>
                 <string>com.apple.quicktime-movie</string>
+                <string>public.image</string>
+                <string>public.plain-text</string>
             </array>
         </dict>
     </array>
